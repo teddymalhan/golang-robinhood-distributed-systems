@@ -1,10 +1,13 @@
-.PHONY: help start stop restart status logs clean build test jaeger-start jaeger-stop jaeger-logs app-start app-stop app-logs health-check demo-trace
+.PHONY: help start stop restart status logs clean build test services-start services-stop services-logs kafka-start kafka-stop kafka-logs mysql-start mysql-stop mysql-logs jaeger-start jaeger-stop jaeger-logs app-start app-stop app-logs health-check demo-trace
 
 # Default values
 APP_NAME := robinhood-mvp
 APP_PORT := 8080
 JAEGER_UI_PORT := 16686
 JAEGER_OTLP_PORT := 4318
+KAFKA_PORT := 9092
+MYSQL_PORT := 3306
+ZOOKEEPER_PORT := 2181
 
 help: ## Show this help message
 	@echo 'Usage: make [target]'
@@ -12,23 +15,35 @@ help: ## Show this help message
 	@echo 'Available targets:'
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  %-15s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-start: jaeger-start app-start ## Start all services (Jaeger + Application)
+start: services-start app-start ## Start all services (Kafka, MySQL, Jaeger + Application)
 	@echo ""
 	@echo "✅ All services started!"
 	@echo ""
-	@echo "📊 Jaeger UI: http://localhost:$(JAEGER_UI_PORT)"
+	@echo "📦 Zookeeper:  localhost:$(ZOOKEEPER_PORT)"
+	@echo "📨 Kafka:      localhost:$(KAFKA_PORT)"
+	@echo "🗄️  MySQL:      localhost:$(MYSQL_PORT)"
+	@echo "📊 Jaeger UI:  http://localhost:$(JAEGER_UI_PORT)"
 	@echo "🚀 Application: http://localhost:$(APP_PORT)"
 	@echo "❤️  Health Check: http://localhost:$(APP_PORT)/health"
 	@echo ""
 	@echo "View traces in Jaeger UI after making requests to the application."
 
-stop: jaeger-stop app-stop ## Stop all services
+stop: services-stop app-stop ## Stop all services
 	@echo "✅ All services stopped"
 
 restart: stop start ## Restart all services
 
 status: ## Check status of all services
 	@echo "📊 Checking service status..."
+	@echo ""
+	@echo "Zookeeper:"
+	@docker ps --filter "name=zookeeper" --format "  {{.Names}}: {{.Status}}" 2>/dev/null || echo "  Zookeeper: Not running"
+	@echo ""
+	@echo "Kafka:"
+	@docker ps --filter "name=kafka" --format "  {{.Names}}: {{.Status}}" 2>/dev/null || echo "  Kafka: Not running"
+	@echo ""
+	@echo "MySQL:"
+	@docker ps --filter "name=mysql" --format "  {{.Names}}: {{.Status}}" 2>/dev/null || echo "  MySQL: Not running"
 	@echo ""
 	@echo "Jaeger:"
 	@docker ps --filter "name=jaeger" --format "  {{.Names}}: {{.Status}}" 2>/dev/null || echo "  Jaeger: Not running"
@@ -43,6 +58,51 @@ status: ## Check status of all services
 	@echo "Health Check:"
 	@curl -s http://localhost:$(APP_PORT)/health > /dev/null 2>&1 && echo "  ✅ Application is healthy" || echo "  ❌ Application is not responding"
 
+services-start: kafka-start mysql-start jaeger-start ## Start all Docker services (Kafka, MySQL, Jaeger)
+	@echo "✅ All Docker services started!"
+
+services-stop: ## Stop all Docker services
+	@echo "🛑 Stopping all Docker services..."
+	@docker-compose down
+	@echo "✅ All Docker services stopped"
+
+services-logs: ## View all Docker service logs
+	@docker-compose logs -f
+
+kafka-start: ## Start Kafka (requires Zookeeper)
+	@echo "🚀 Starting Zookeeper..."
+	@docker-compose up -d zookeeper
+	@echo "⏳ Waiting for Zookeeper to be ready..."
+	@sleep 5
+	@echo "🚀 Starting Kafka..."
+	@docker-compose up -d kafka
+	@echo "⏳ Waiting for Kafka to be ready..."
+	@sleep 10
+	@echo "✅ Kafka started at localhost:$(KAFKA_PORT)"
+
+kafka-stop: ## Stop Kafka
+	@echo "🛑 Stopping Kafka..."
+	@docker-compose stop kafka zookeeper
+	@echo "✅ Kafka stopped"
+
+kafka-logs: ## View Kafka logs
+	@docker-compose logs -f kafka zookeeper
+
+mysql-start: ## Start MySQL
+	@echo "🚀 Starting MySQL..."
+	@docker-compose up -d mysql
+	@echo "⏳ Waiting for MySQL to be ready..."
+	@sleep 10
+	@echo "✅ MySQL started at localhost:$(MYSQL_PORT)"
+
+mysql-stop: ## Stop MySQL
+	@echo "🛑 Stopping MySQL..."
+	@docker-compose stop mysql
+	@echo "✅ MySQL stopped"
+
+mysql-logs: ## View MySQL logs
+	@docker-compose logs -f mysql
+
 jaeger-start: ## Start Jaeger (distributed tracing)
 	@echo "🚀 Starting Jaeger..."
 	@docker-compose up -d jaeger
@@ -52,7 +112,7 @@ jaeger-start: ## Start Jaeger (distributed tracing)
 
 jaeger-stop: ## Stop Jaeger
 	@echo "🛑 Stopping Jaeger..."
-	@docker-compose down
+	@docker-compose stop jaeger
 	@echo "✅ Jaeger stopped"
 
 jaeger-logs: ## View Jaeger logs
@@ -113,10 +173,10 @@ demo-trace: ## Generate a demo trace by creating a test order
 	@echo "   Select service: robinhood-distributed-systems"
 	@echo "   Click 'Find Traces'"
 
-logs: ## View all logs (Jaeger + Application)
+logs: ## View all logs (Services + Application)
 	@echo "📋 Viewing all logs..."
 	@echo "Press Ctrl+C to exit"
-	@docker-compose logs -f jaeger &
+	@docker-compose logs -f &
 	@tail -f logs/app.log 2>/dev/null || echo "⚠️  Application logs not available"
 
 test: ## Run tests

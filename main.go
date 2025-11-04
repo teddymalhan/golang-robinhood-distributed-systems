@@ -39,6 +39,12 @@ func main() {
 		}
 	}()
 
+	// Initialize database connection
+	if err := db.InitDB(); err != nil {
+		log.Fatalf("Failed to initialize database: %v", err)
+	}
+	defer db.CloseDB()
+
 	// Initialize databases
 	ordersDB := db.NewOrdersDB()
 	mappingDB := db.NewOrderMappingDB()
@@ -46,6 +52,11 @@ func main() {
 
 	// Initialize Kafka CDC
 	cdc := kafka.NewCDC()
+	defer func() {
+		if err := cdc.Close(); err != nil {
+			log.Printf("Error closing CDC: %v", err)
+		}
+	}()
 
 	// Initialize exchanges
 	exchangeA1 := exchange.NewMockExchange("Exchange-A-Shard-1")

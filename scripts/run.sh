@@ -17,6 +17,9 @@ APP_NAME="robinhood-mvp"
 APP_PORT="${PORT:-8080}"
 JAEGER_UI_PORT="16686"
 JAEGER_OTLP_PORT="4318"
+KAFKA_PORT="9092"
+MYSQL_PORT="3306"
+ZOOKEEPER_PORT="2181"
 LOG_DIR="logs"
 PID_FILE=".app.pid"
 
@@ -64,6 +67,72 @@ check_prerequisites() {
     log_success "Prerequisites check passed"
 }
 
+# Start Zookeeper
+start_zookeeper() {
+    log_info "Starting Zookeeper..."
+    
+    if docker ps --filter "name=zookeeper" --format "{{.Names}}" | grep -q zookeeper; then
+        log_warning "Zookeeper is already running"
+        return 0
+    fi
+    
+    docker-compose up -d zookeeper > /dev/null 2>&1
+    log_info "Waiting for Zookeeper to be ready..."
+    sleep 5
+    
+    if docker exec zookeeper nc -z localhost 2181 > /dev/null 2>&1; then
+        log_success "Zookeeper started successfully"
+        echo "   📦 Port: ${ZOOKEEPER_PORT}"
+    else
+        log_warning "Zookeeper may still be starting up..."
+    fi
+}
+
+# Start Kafka
+start_kafka() {
+    log_info "Starting Kafka..."
+    
+    if docker ps --filter "name=kafka" --format "{{.Names}}" | grep -q kafka; then
+        log_warning "Kafka is already running"
+        return 0
+    fi
+    
+    # Ensure Zookeeper is running first
+    start_zookeeper
+    
+    docker-compose up -d kafka > /dev/null 2>&1
+    log_info "Waiting for Kafka to be ready..."
+    sleep 10
+    
+    if docker exec kafka kafka-broker-api-versions --bootstrap-server localhost:9092 > /dev/null 2>&1; then
+        log_success "Kafka started successfully"
+        echo "   📨 Port: ${KAFKA_PORT}"
+    else
+        log_warning "Kafka may still be starting up..."
+    fi
+}
+
+# Start MySQL
+start_mysql() {
+    log_info "Starting MySQL..."
+    
+    if docker ps --filter "name=mysql" --format "{{.Names}}" | grep -q mysql; then
+        log_warning "MySQL is already running"
+        return 0
+    fi
+    
+    docker-compose up -d mysql > /dev/null 2>&1
+    log_info "Waiting for MySQL to be ready..."
+    sleep 10
+    
+    if docker exec mysql mysqladmin ping -h localhost -u root -prootpassword > /dev/null 2>&1; then
+        log_success "MySQL started successfully"
+        echo "   🗄️  Port: ${MYSQL_PORT}"
+    else
+        log_warning "MySQL may still be starting up..."
+    fi
+}
+
 # Start Jaeger
 start_jaeger() {
     log_info "Starting Jaeger..."
@@ -85,11 +154,19 @@ start_jaeger() {
     fi
 }
 
-# Stop Jaeger
-stop_jaeger() {
-    log_info "Stopping Jaeger..."
+# Start all services
+start_services() {
+    start_zookeeper
+    start_kafka
+    start_mysql
+    start_jaeger
+}
+
+# Stop all services
+stop_services() {
+    log_info "Stopping all services..."
     docker-compose down > /dev/null 2>&1
-    log_success "Jaeger stopped"
+    log_success "All services stopped"
 }
 
 # Build application
@@ -159,6 +236,27 @@ show_status() {
     log_info "Service Status:"
     echo ""
     
+    # Zookeeper status
+    if docker ps --filter "name=zookeeper" --format "{{.Names}}" | grep -q zookeeper; then
+        echo -e "  Zookeeper:   ${GREEN}Running${NC} (port: ${ZOOKEEPER_PORT})"
+    else
+        echo -e "  Zookeeper:   ${RED}Stopped${NC}"
+    fi
+    
+    # Kafka status
+    if docker ps --filter "name=kafka" --format "{{.Names}}" | grep -q kafka; then
+        echo -e "  Kafka:       ${GREEN}Running${NC} (port: ${KAFKA_PORT})"
+    else
+        echo -e "  Kafka:       ${RED}Stopped${NC}"
+    fi
+    
+    # MySQL status
+    if docker ps --filter "name=mysql" --format "{{.Names}}" | grep -q mysql; then
+        echo -e "  MySQL:       ${GREEN}Running${NC} (port: ${MYSQL_PORT})"
+    else
+        echo -e "  MySQL:       ${RED}Stopped${NC}"
+    fi
+    
     # Jaeger status
     if docker ps --filter "name=jaeger" --format "{{.Names}}" | grep -q jaeger; then
         echo -e "  Jaeger:      ${GREEN}Running${NC} (http://localhost:${JAEGER_UI_PORT})"
@@ -195,12 +293,15 @@ main() {
         start)
             check_prerequisites
             setup_directories
-            start_jaeger
+            start_services
             start_app
             echo ""
             log_success "All services started!"
             echo ""
-            echo "📊 Jaeger UI: http://localhost:${JAEGER_UI_PORT}"
+            echo "📦 Zookeeper:  localhost:${ZOOKEEPER_PORT}"
+            echo "📨 Kafka:      localhost:${KAFKA_PORT}"
+            echo "🗄️  MySQL:      localhost:${MYSQL_PORT}"
+            echo "📊 Jaeger UI:  http://localhost:${JAEGER_UI_PORT}"
             echo "🚀 Application: http://localhost:${APP_PORT}"
             echo "📝 Logs: tail -f ${LOG_DIR}/app.log"
             echo ""
@@ -208,14 +309,14 @@ main() {
             ;;
         stop)
             stop_app
-            stop_jaeger
+            stop_services
             log_success "All services stopped"
             ;;
         restart)
             stop_app
-            stop_jaeger
+            stop_services
             sleep 2
-            start_jaeger
+            start_services
             start_app
             log_success "All services restarted"
             ;;
@@ -230,6 +331,60 @@ main() {
                 exit 1
             fi
             ;;
+        services)
+            case "${2:-}" in
+                start)
+                    check_prerequisites
+                    start_services
+                    ;;
+                stop)
+                    stop_services
+                    ;;
+                logs)
+                    docker-compose logs -f
+                    ;;
+                *)
+                    echo "Usage: $0 services {start|stop|logs}"
+                    exit 1
+                    ;;
+            esac
+            ;;
+        kafka)
+            case "${2:-}" in
+                start)
+                    check_prerequisites
+                    start_kafka
+                    ;;
+                stop)
+                    docker-compose stop kafka
+                    ;;
+                logs)
+                    docker-compose logs -f kafka
+                    ;;
+                *)
+                    echo "Usage: $0 kafka {start|stop|logs}"
+                    exit 1
+                    ;;
+            esac
+            ;;
+        mysql)
+            case "${2:-}" in
+                start)
+                    check_prerequisites
+                    start_mysql
+                    ;;
+                stop)
+                    docker-compose stop mysql
+                    ;;
+                logs)
+                    docker-compose logs -f mysql
+                    ;;
+                *)
+                    echo "Usage: $0 mysql {start|stop|logs}"
+                    exit 1
+                    ;;
+            esac
+            ;;
         jaeger)
             case "${2:-}" in
                 start)
@@ -237,7 +392,7 @@ main() {
                     start_jaeger
                     ;;
                 stop)
-                    stop_jaeger
+                    docker-compose stop jaeger
                     ;;
                 logs)
                     docker-compose logs -f jaeger
@@ -249,17 +404,26 @@ main() {
             esac
             ;;
         *)
-            echo "Usage: $0 {start|stop|restart|status|logs|jaeger}"
+            echo "Usage: $0 {start|stop|restart|status|logs|services|kafka|mysql|jaeger}"
             echo ""
             echo "Commands:"
-            echo "  start          Start all services (Jaeger + Application)"
-            echo "  stop           Stop all services"
-            echo "  restart        Restart all services"
-            echo "  status         Show status of all services"
-            echo "  logs           View application logs"
-            echo "  jaeger start   Start Jaeger only"
-            echo "  jaeger stop    Stop Jaeger only"
-            echo "  jaeger logs    View Jaeger logs"
+            echo "  start              Start all services (Kafka, MySQL, Jaeger + Application)"
+            echo "  stop               Stop all services"
+            echo "  restart            Restart all services"
+            echo "  status             Show status of all services"
+            echo "  logs               View application logs"
+            echo "  services start     Start all Docker services (Kafka, MySQL, Jaeger)"
+            echo "  services stop      Stop all Docker services"
+            echo "  services logs      View all Docker service logs"
+            echo "  kafka start        Start Kafka only"
+            echo "  kafka stop         Stop Kafka only"
+            echo "  kafka logs         View Kafka logs"
+            echo "  mysql start        Start MySQL only"
+            echo "  mysql stop         Stop MySQL only"
+            echo "  mysql logs         View MySQL logs"
+            echo "  jaeger start       Start Jaeger only"
+            echo "  jaeger stop        Stop Jaeger only"
+            echo "  jaeger logs        View Jaeger logs"
             exit 1
             ;;
     esac

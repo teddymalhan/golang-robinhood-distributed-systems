@@ -1,0 +1,9 @@
+2025/11/03 19:54:31 Starting Robinhood Distributed Systems MVP...
+2025/11/03 19:54:31 Server starting on port 8080
+2025/11/03 19:54:31 Endpoints:
+2025/11/03 19:54:31   POST   /orders - Create a new order
+2025/11/03 19:54:31   GET    /orders?id=<order_id> - Get order by ID
+2025/11/03 19:54:31   GET    /orders?user_id=<user_id> - Get orders by user ID
+2025/11/03 19:54:31   WS     /pricing/ws - WebSocket connection for price updates
+2025/11/03 19:54:31   GET    /health - Health check
+2025/11/03 19:54:31 Server failed to start: listen tcp :8080: bind: address already in use
