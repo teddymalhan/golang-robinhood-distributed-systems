@@ -1,4 +1,4 @@
-.PHONY: help start stop restart status logs clean build test services-start services-stop services-logs kafka-start kafka-stop kafka-logs mysql-start mysql-stop mysql-logs jaeger-start jaeger-stop jaeger-logs app-start app-stop app-logs health-check demo-trace
+.PHONY: help start stop restart status logs clean build test services-start services-stop services-logs kafka-start kafka-stop kafka-logs mysql-start mysql-stop mysql-logs jaeger-start jaeger-stop jaeger-logs app-start app-stop app-logs health-check demo-trace loadtest-smoke loadtest-load loadtest-stress loadtest-spike loadtest-volume loadtest-production loadtest-all
 
 # Default values
 APP_NAME := robinhood-mvp
@@ -188,4 +188,93 @@ install-deps: ## Install dependencies
 	@go mod download
 	@go mod tidy
 	@echo "✅ Dependencies installed"
+
+install-k6: ## Install K6 load testing tool
+	@echo "📦 Installing K6..."
+	@if command -v k6 > /dev/null; then \
+		echo "✅ K6 is already installed: $$(k6 version)"; \
+	else \
+		echo "Installing K6..."; \
+		if [[ "$$OSTYPE" == "darwin"* ]]; then \
+			brew install k6 || echo "⚠️  Please install K6 manually: brew install k6"; \
+		elif [[ "$$OSTYPE" == "linux-gnu"* ]]; then \
+			echo "Please install K6 manually:"; \
+			echo "  sudo gpg -k"; \
+			echo "  sudo gpg --no-default-keyring --keyring /usr/share/keyrings/k6-archive-keyring.gpg --keyserver hkp://keyserver.ubuntu.com:80 --recv-keys C5AD17C747E3415A3642D57D77C6C491D6AC1D69"; \
+			echo "  echo 'deb [signed-by=/usr/share/keyrings/k6-archive-keyring.gpg] https://dl.k6.io/deb stable main' | sudo tee /etc/apt/sources.list.d/k6.list"; \
+			echo "  sudo apt-get update && sudo apt-get install k6"; \
+		else \
+			echo "⚠️  Please install K6 manually from: https://k6.io/docs/getting-started/installation/"; \
+		fi \
+	fi
+
+loadtest-smoke: ## Run smoke test (quick validation)
+	@echo "🔥 Running smoke test..."
+	@if ! command -v k6 > /dev/null; then \
+		echo "❌ K6 is not installed. Run 'make install-k6' first."; \
+		exit 1; \
+	fi
+	@k6 run loadtest/smoke_test.js
+
+loadtest-load: ## Run load test (normal expected load)
+	@echo "📊 Running load test..."
+	@if ! command -v k6 > /dev/null; then \
+		echo "❌ K6 is not installed. Run 'make install-k6' first."; \
+		exit 1; \
+	fi
+	@k6 run loadtest/load_test.js
+
+loadtest-stress: ## Run stress test (find breaking point)
+	@echo "💪 Running stress test..."
+	@if ! command -v k6 > /dev/null; then \
+		echo "❌ K6 is not installed. Run 'make install-k6' first."; \
+		exit 1; \
+	fi
+	@k6 run loadtest/stress_test.js
+
+loadtest-spike: ## Run spike test (sudden traffic bursts)
+	@echo "⚡ Running spike test..."
+	@if ! command -v k6 > /dev/null; then \
+		echo "❌ K6 is not installed. Run 'make install-k6' first."; \
+		exit 1; \
+	fi
+	@k6 run loadtest/spike_test.js
+
+loadtest-volume: ## Run volume test (sustained high volume)
+	@echo "📈 Running volume test..."
+	@if ! command -v k6 > /dev/null; then \
+		echo "❌ K6 is not installed. Run 'make install-k6' first."; \
+		exit 1; \
+	fi
+	@k6 run loadtest/volume_test.js
+
+loadtest-production: ## Run production-like test (realistic user behavior patterns)
+	@echo "🏭 Running production-like test..."
+	@echo "   This simulates realistic user behavior with mixed operations"
+	@echo "   Duration: ~25 minutes (simulates a full trading day)"
+	@if ! command -v k6 > /dev/null; then \
+		echo "❌ K6 is not installed. Run 'make install-k6' first."; \
+		exit 1; \
+	fi
+	@k6 run loadtest/production_test.js
+
+loadtest-all: ## Run all load tests in sequence (smoke → load → stress → spike)
+	@echo "🚀 Running all load tests..."
+	@if ! command -v k6 > /dev/null; then \
+		echo "❌ K6 is not installed. Run 'make install-k6' first."; \
+		exit 1; \
+	fi
+	@echo "1/4 Running smoke test..."
+	@k6 run loadtest/smoke_test.js
+	@echo ""
+	@echo "2/4 Running load test..."
+	@k6 run loadtest/load_test.js
+	@echo ""
+	@echo "3/4 Running stress test..."
+	@k6 run loadtest/stress_test.js
+	@echo ""
+	@echo "4/4 Running spike test..."
+	@k6 run loadtest/spike_test.js
+	@echo ""
+	@echo "✅ All load tests completed!"
 
