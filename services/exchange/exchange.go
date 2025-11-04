@@ -1,19 +1,22 @@
 package exchange
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
 
 	"go-robinhood-distributed-systems/models"
+	"go-robinhood-distributed-systems/tracing"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // OrderFilledCallback is called when an order is filled
-type OrderFilledCallback func(order *models.Order, exchangeOrderID string)
+type OrderFilledCallback func(ctx context.Context, order *models.Order, exchangeOrderID string)
 
 // Exchange represents a trading exchange
 type Exchange interface {
-	SubmitOrder(order *models.Order) (string, error) // Returns exchange order ID
+	SubmitOrder(ctx context.Context, order *models.Order) (string, error) // Returns exchange order ID
 	GetName() string
 	SetOrderFilledCallback(callback OrderFilledCallback)
 }
@@ -48,10 +51,18 @@ func (e *MockExchange) GetName() string {
 }
 
 // SubmitOrder submits an order to the exchange
-func (e *MockExchange) SubmitOrder(order *models.Order) (string, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+func (e *MockExchange) SubmitOrder(ctx context.Context, order *models.Order) (string, error) {
+	ctx, span := tracing.StartSpan(ctx, "exchange.SubmitOrder")
+	defer span.End()
 
+	span.SetAttributes(
+		attribute.String("exchange_name", e.name),
+		attribute.String("order_id", order.OrderID),
+		attribute.String("symbol", order.Symbol),
+		attribute.String("order_type", string(order.OrderType)),
+	)
+
+	e.mu.Lock()
 	e.orderIDGen++
 	exchangeOrderID := fmt.Sprintf("%s-%d", e.name, e.orderIDGen)
 
@@ -60,15 +71,26 @@ func (e *MockExchange) SubmitOrder(order *models.Order) (string, error) {
 	exchangeOrder.Status = models.OrderStatusSubmitted
 
 	e.orders[exchangeOrderID] = &exchangeOrder
+	e.mu.Unlock()
+
+	span.SetAttributes(attribute.String("exchange_order_id", exchangeOrderID))
 
 	// Simulate async order execution
-	go e.simulateOrderExecution(exchangeOrderID, &exchangeOrder)
+	go e.simulateOrderExecution(ctx, exchangeOrderID, &exchangeOrder)
 
 	return exchangeOrderID, nil
 }
 
 // simulateOrderExecution simulates order execution after a delay
-func (e *MockExchange) simulateOrderExecution(exchangeOrderID string, order *models.Order) {
+func (e *MockExchange) simulateOrderExecution(ctx context.Context, exchangeOrderID string, order *models.Order) {
+	ctx, span := tracing.StartSpan(ctx, "exchange.simulateOrderExecution")
+	defer span.End()
+
+	span.SetAttributes(
+		attribute.String("exchange_order_id", exchangeOrderID),
+		attribute.String("order_id", order.OrderID),
+	)
+
 	time.Sleep(2 * time.Second) // Simulate processing time
 
 	e.mu.Lock()
@@ -81,9 +103,11 @@ func (e *MockExchange) simulateOrderExecution(exchangeOrderID string, order *mod
 	callback := e.callback
 	e.mu.Unlock()
 
+	span.SetAttributes(attribute.String("order_status", string(filledOrder.Status)))
+
 	// Call callback if set
 	if filledOrder != nil && callback != nil {
-		callback(filledOrder, exchangeOrderID)
+		callback(ctx, filledOrder, exchangeOrderID)
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -18,12 +19,25 @@ import (
 	"go-robinhood-distributed-systems/services/pricing"
 	"go-robinhood-distributed-systems/services/publisher"
 	"go-robinhood-distributed-systems/services/stream"
+	"go-robinhood-distributed-systems/tracing"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
 )
 
 const orderFilledLogMsg = "Order %s filled on exchange %s"
 
 func main() {
 	log.Println("Starting Robinhood Distributed Systems MVP...")
+
+	// Initialize tracing
+	serviceName := "robinhood-distributed-systems"
+	if err := tracing.Init(serviceName); err != nil {
+		log.Fatalf("Failed to initialize tracing: %v", err)
+	}
+	defer func() {
+		if err := tracing.Shutdown(context.Background()); err != nil {
+			log.Printf("Failed to shutdown tracing: %v", err)
+		}
+	}()
 
 	// Initialize databases
 	ordersDB := db.NewOrdersDB()
@@ -39,7 +53,7 @@ func main() {
 	exchangeA2 := exchange.NewMockExchange("Exchange-A-Shard-2")
 
 	// Set up callbacks for exchanges to publish ORDER_FILLED events
-	exchangeA1.SetOrderFilledCallback(func(order *models.Order, exchangeOrderID string) {
+	exchangeA1.SetOrderFilledCallback(func(ctx context.Context, order *models.Order, exchangeOrderID string) {
 		event := &models.OrderEvent{
 			EventType: "ORDER_FILLED",
 			OrderID:   order.OrderID,
@@ -50,11 +64,11 @@ func main() {
 			Status:    string(order.Status),
 			Timestamp: order.UpdatedAt,
 		}
-		cdc.Publish(event)
+		cdc.Publish(ctx, event)
 		log.Printf(orderFilledLogMsg, order.OrderID, exchangeA1.GetName())
 	})
 
-	exchangeB.SetOrderFilledCallback(func(order *models.Order, exchangeOrderID string) {
+	exchangeB.SetOrderFilledCallback(func(ctx context.Context, order *models.Order, exchangeOrderID string) {
 		event := &models.OrderEvent{
 			EventType: "ORDER_FILLED",
 			OrderID:   order.OrderID,
@@ -65,11 +79,11 @@ func main() {
 			Status:    string(order.Status),
 			Timestamp: order.UpdatedAt,
 		}
-		cdc.Publish(event)
+		cdc.Publish(ctx, event)
 		log.Printf(orderFilledLogMsg, order.OrderID, exchangeB.GetName())
 	})
 
-	exchangeA2.SetOrderFilledCallback(func(order *models.Order, exchangeOrderID string) {
+	exchangeA2.SetOrderFilledCallback(func(ctx context.Context, order *models.Order, exchangeOrderID string) {
 		event := &models.OrderEvent{
 			EventType: "ORDER_FILLED",
 			OrderID:   order.OrderID,
@@ -80,7 +94,7 @@ func main() {
 			Status:    string(order.Status),
 			Timestamp: order.UpdatedAt,
 		}
-		cdc.Publish(event)
+		cdc.Publish(ctx, event)
 		log.Printf(orderFilledLogMsg, order.OrderID, exchangeA2.GetName())
 	})
 
@@ -111,8 +125,10 @@ func main() {
 	orderHandler := handlers.NewOrderHandler(orderService)
 	pricingHandler := handlers.NewPricingHandler(pricingService)
 
-	// Setup HTTP routes
-	http.HandleFunc("/orders", func(w http.ResponseWriter, r *http.Request) {
+	// Setup HTTP routes with OpenTelemetry instrumentation
+	mux := http.NewServeMux()
+	
+	mux.HandleFunc("/orders", otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodPost:
 			orderHandler.CreateOrder(w, r)
@@ -127,15 +143,17 @@ func main() {
 		default:
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		}
-	})
+	}), "orders").ServeHTTP)
 
-	http.HandleFunc("/pricing/ws", pricingHandler.HandleWebSocket)
+	mux.HandleFunc("/pricing/ws", otelhttp.NewHandler(http.HandlerFunc(pricingHandler.HandleWebSocket), "pricing_ws").ServeHTTP)
 
 	// Health check endpoint
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/health", otelhttp.NewHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprintf(w, "OK")
-	})
+	}), "health").ServeHTTP)
+
+	http.Handle("/", mux)
 
 	// Start HTTP server
 	port := os.Getenv("PORT")

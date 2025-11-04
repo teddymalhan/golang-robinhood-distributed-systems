@@ -1,12 +1,15 @@
 package stream
 
 import (
+	"context"
 	"log"
 	"time"
 
 	"go-robinhood-distributed-systems/db"
 	"go-robinhood-distributed-systems/kafka"
 	"go-robinhood-distributed-systems/models"
+	"go-robinhood-distributed-systems/tracing"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Consumer processes Kafka CDC events
@@ -31,8 +34,8 @@ func (c *Consumer) Start() {
 	go func() {
 		for {
 			select {
-			case event := <-events:
-				c.processEvent(event)
+			case eventWithContext := <-events:
+				c.processEvent(context.Background(), eventWithContext)
 			case <-c.stop:
 				return
 			}
@@ -46,11 +49,30 @@ func (c *Consumer) Stop() {
 }
 
 // processEvent processes an order event
-func (c *Consumer) processEvent(event *models.OrderEvent) {
+func (c *Consumer) processEvent(ctx context.Context, eventWithContext *kafka.EventWithContext) {
+	event := eventWithContext.Event
+
+	// Create a new span linked to the trace from the event
+	// If trace ID is available, try to link to it
+	ctx, span := tracing.StartSpan(ctx, "stream_consumer.processEvent")
+	defer span.End()
+
+	span.SetAttributes(
+		attribute.String("event_type", event.EventType),
+		attribute.String("order_id", event.OrderID),
+		attribute.String("user_id", event.UserID),
+		attribute.String("symbol", event.Symbol),
+	)
+
+	if eventWithContext.TraceID != "" {
+		span.SetAttributes(attribute.String("parent_trace_id", eventWithContext.TraceID))
+	}
+
 	log.Printf("Processing event: %s for order %s", event.EventType, event.OrderID)
 
 	switch event.EventType {
 	case "ORDER_FILLED":
+		_, updateSpan := tracing.StartSpan(ctx, "stream_consumer.updatePosition")
 		// Update position when order is filled
 		position := &models.Position{
 			UserID:      event.UserID,
@@ -64,6 +86,8 @@ func (c *Consumer) processEvent(event *models.OrderEvent) {
 		// Get existing position
 		existing, err := c.positionsDB.GetPosition(event.UserID, event.Symbol)
 		if err != nil {
+			updateSpan.RecordError(err)
+			updateSpan.End()
 			log.Printf("Error getting existing position: %v", err)
 			return
 		}
@@ -76,10 +100,19 @@ func (c *Consumer) processEvent(event *models.OrderEvent) {
 			position.AveragePrice = totalCost / float64(position.Quantity)
 		}
 
+		updateSpan.SetAttributes(
+			attribute.Int("quantity", position.Quantity),
+			attribute.Float64("average_price", position.AveragePrice),
+		)
+
 		if err := c.positionsDB.UpdatePosition(position); err != nil {
+			updateSpan.RecordError(err)
+			updateSpan.End()
 			log.Printf("Error updating position: %v", err)
 			return
 		}
+
+		updateSpan.End()
 
 		log.Printf("Updated position for user %s: %s %d shares at $%.2f",
 			event.UserID, event.Symbol, position.Quantity, position.AveragePrice)

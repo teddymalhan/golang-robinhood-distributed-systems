@@ -1,11 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
 	"go-robinhood-distributed-systems/models"
 	"go-robinhood-distributed-systems/services/publisher"
+	"go-robinhood-distributed-systems/tracing"
+	"go.opentelemetry.io/otel/attribute"
 )
 
 // Gateway routes orders to appropriate publishers
@@ -30,22 +33,44 @@ func (g *Gateway) AddPublisher(pub *publisher.Publisher) {
 }
 
 // RouteOrder routes an order to an appropriate publisher
-func (g *Gateway) RouteOrder(order *models.Order) (string, string, error) {
+func (g *Gateway) RouteOrder(ctx context.Context, order *models.Order) (string, string, error) {
+	ctx, span := tracing.StartSpan(ctx, "gateway.RouteOrder")
+	defer span.End()
+
+	span.SetAttributes(
+		attribute.String("order_id", order.OrderID),
+		attribute.String("user_id", order.UserID),
+		attribute.String("symbol", order.Symbol),
+	)
+
 	g.mu.RLock()
-	defer g.mu.RUnlock()
+	publisherCount := len(g.publishers)
+	g.mu.RUnlock()
 
-	if len(g.publishers) == 0 {
-		return "", "", fmt.Errorf("no publishers available")
-	}
-
-	// Simple round-robin routing
-	selectedPublisher := g.publishers[g.nextIndex%len(g.publishers)]
-	g.nextIndex++
-
-	exchangeOrderID, err := selectedPublisher.PublishOrder(order)
-	if err != nil {
+	if publisherCount == 0 {
+		err := fmt.Errorf("no publishers available")
+		span.RecordError(err)
 		return "", "", err
 	}
+
+	g.mu.Lock()
+	// Simple round-robin routing
+	selectedPublisher := g.publishers[g.nextIndex%publisherCount]
+	g.nextIndex++
+	g.mu.Unlock()
+
+	span.SetAttributes(
+		attribute.String("publisher_id", selectedPublisher.GetID()),
+		attribute.String("exchange_name", selectedPublisher.GetExchangeName()),
+	)
+
+	exchangeOrderID, err := selectedPublisher.PublishOrder(ctx, order)
+	if err != nil {
+		span.RecordError(err)
+		return "", "", err
+	}
+
+	span.SetAttributes(attribute.String("exchange_order_id", exchangeOrderID))
 
 	return exchangeOrderID, selectedPublisher.GetID(), nil
 }
