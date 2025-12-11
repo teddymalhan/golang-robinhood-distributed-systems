@@ -1,5 +1,3 @@
-# Robinhood Trading System MVP
-
 A distributed trading platform built in Go that handles order processing, real-time pricing, and position management. Think of it as a simplified Robinhood backend with multiple exchanges, event-driven architecture, and distributed tracing.
 
 ## What This Does
